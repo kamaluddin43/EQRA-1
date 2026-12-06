@@ -25,7 +25,27 @@
         signOut,
         onAuthStateChanged
     } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
-    import { getFirestore, doc, getDoc, setDoc, collection, addDoc, updateDoc, deleteDoc, getDocs, query, where, serverTimestamp, onSnapshot, deleteField, orderBy, limit, increment, arrayUnion } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+    import {
+        getFirestore,
+        doc,
+        getDoc,
+        setDoc,
+        collection,
+        addDoc,
+        updateDoc,
+        deleteDoc,
+        getDocs,
+        query,
+        where,
+        serverTimestamp,
+        onSnapshot,
+        deleteField,
+        orderBy,
+        limit,
+        increment,
+        arrayUnion,
+        runTransaction
+    } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
     import {
         getMessaging,
         isSupported,
@@ -270,6 +290,7 @@ const firebaseConfig = {
     collection, addDoc, updateDoc, deleteDoc, getDocs,
     query, where, serverTimestamp, onSnapshot,
     deleteField, orderBy, limit, increment, arrayUnion,
+    runTransaction,
     getMessaging,
     isSupported,
     getToken,
@@ -5157,6 +5178,15 @@ header button {
             <button onclick="openAdminPage('notice')" class="group bg-white border border-slate-200 rounded-2xl p-4 shadow-sm hover:shadow-xl transition-all transform hover:-translate-y-1 flex flex-col items-center justify-center gap-2 min-h-[110px]">
                 <i class="fa-solid fa-bullhorn text-white bg-orange-600 rounded-xl w-10 h-10 flex items-center justify-center text-xl group-hover:scale-110 transition-transform"></i>
                 <span class="text-xs font-bold text-slate-700 text-center leading-tight">নোটিশ বোর্ড</span>
+            </button>
+
+            <!-- ১৫. মাদরাসা ব্যবস্থাপনা — শুধু Super Admin -->
+            <button onclick="openAdminPage('madrasas')"
+                class="group bg-white border border-slate-200 rounded-2xl p-4 shadow-sm hover:shadow-xl transition-all transform hover:-translate-y-1 flex flex-col items-center justify-center gap-2 min-h-[110px]">
+                <i class="fa-solid fa-school text-white bg-sky-600 rounded-xl w-10 h-10 flex items-center justify-center text-xl group-hover:scale-110 transition-transform"></i>
+                <span class="text-xs font-bold text-slate-700 text-center leading-tight">
+                    মাদরাসা ব্যবস্থাপনা
+                </span>
             </button>
 
         </div>
@@ -35822,11 +35852,6 @@ async function handleUserLogin(user) {
 
     // User ডকুমেন্ট যাচাই করা না গেলে
     // নতুন User হিসেবে ধরে লগইন চালানো যাবে না।
-    if (!userData) {
-        throw new Error(
-            'ব্যবহারকারীর পরিচয় যাচাই করা যায়নি। ইন্টারনেট ও Firestore Rules পরীক্ষা করুন।'
-        );
-    }
 
     // ==========================================
     // TENANT LOGIN SECURITY CHECK
@@ -35862,6 +35887,138 @@ async function handleUserLogin(user) {
         if (errorEl) {
             errorEl.textContent = message;
             errorEl.classList.remove('hidden');
+        }
+    }
+
+    // ================================================
+    // নতুন মাদরাসার আমন্ত্রিত Admin স্বয়ংক্রিয় তৈরি
+    // ================================================
+    if (!userData) {
+
+        const inviteEmail = String(user.email || '')
+            .trim()
+            .toLowerCase();
+
+        // Google account-এর verified email আবশ্যক
+        if (!user.emailVerified || !inviteEmail) {
+            await rejectTenantLogin(
+                'অ্যাডমিনের আমন্ত্রণ গ্রহণ করতে Verified Google Account দিয়ে লগইন করুন।'
+            );
+            return;
+        }
+
+        if (!requestedTenantId) {
+            await rejectTenantLogin(
+                'মাদরাসার কোড যাচাই করা হয়নি।'
+            );
+            return;
+        }
+
+        try {
+            const {
+                doc,
+                runTransaction,
+                serverTimestamp
+            } = window.fbFuncs;
+
+            const inviteRef = doc(
+                window.fbDB,
+                'madrasaAdminInvites',
+                inviteEmail
+            );
+
+            const userRef = doc(
+                window.fbDB,
+                'users',
+                user.uid
+            );
+
+            let createdProfile = null;
+
+            await runTransaction(
+                window.fbDB,
+                async (transaction) => {
+
+                    const inviteSnap = await transaction.get(inviteRef);
+
+                    if (!inviteSnap.exists()) {
+                        throw new Error(
+                            'এই Gmail-এর জন্য কোনো Admin Invitation পাওয়া যায়নি।'
+                        );
+                    }
+
+                    const invite = inviteSnap.data();
+
+                    if (invite.active !== true) {
+                        throw new Error(
+                            'এই Admin Invitation বন্ধ অথবা ইতিমধ্যে ব্যবহার করা হয়েছে।'
+                        );
+                    }
+
+                    if (
+                        String(invite.email || '').toLowerCase() !==
+                        inviteEmail
+                    ) {
+                        throw new Error('আমন্ত্রণের Gmail মেলেনি।');
+                    }
+
+                    if (invite.tenantId !== requestedTenantId) {
+                        throw new Error(
+                            'আপনার Gmail-এর আমন্ত্রণ এই মাদরাসার জন্য নয়।'
+                        );
+                    }
+
+                    if (invite.claimedBy) {
+                        throw new Error(
+                            'এই আমন্ত্রণ ইতিমধ্যে অন্য একটি অ্যাকাউন্ট ব্যবহার করেছে।'
+                        );
+                    }
+
+                    createdProfile = {
+                        uid: user.uid,
+                        name: invite.madrasaName || user.displayName || '',
+                        email: inviteEmail,
+                        role: 'admin',
+                        tenantId: invite.tenantId,
+                        createdAt: serverTimestamp(),
+                        createdBy: 'super-admin-invitation'
+                    };
+
+                    // নতুন Admin-এর Firestore Profile
+                    transaction.set(userRef, createdProfile);
+
+                    // Invitation একবার ব্যবহার করেই বন্ধ
+                    transaction.update(inviteRef, {
+                        active: false,
+                        claimedBy: user.uid,
+                        claimedAt: serverTimestamp()
+                    });
+                }
+            );
+
+            userData = {
+                ...createdProfile,
+                uid: user.uid
+            };
+
+            console.log(
+                '✅ নতুন মাদরাসার Admin স্বয়ংক্রিয়ভাবে তৈরি হয়েছে:',
+                userData
+            );
+
+        } catch (inviteError) {
+
+            console.error(
+                'Admin Invitation গ্রহণ ব্যর্থ:',
+                inviteError
+            );
+
+            await rejectTenantLogin(
+                inviteError.message ||
+                'Admin Invitation গ্রহণ করা যায়নি।'
+            );
+
+            return;
         }
     }
 
@@ -36721,10 +36878,439 @@ window.switchAdminSub = function(sub) {
     else if (sub === 'hifz-groups') renderAdminHifzGroups();
     else if (sub === 'admission') renderAdminAdmission();
     else if (sub === 'notice') renderAdminNotice();
+    else if (sub === 'madrasas') renderSuperAdminMadrasas();
     else {
         const content = document.getElementById('adm-content');
         content.innerHTML = `<div class="text-center py-16 text-slate-400"><i class="fa-solid fa-screwdriver-wrench text-4xl mb-3"></i><p class="text-sm">"${sub}" সেকশন পরের ধাপে যোগ হবে</p></div>`;
     }
+};
+
+// নতুন মাদরাসা তৈরি
+
+window.createNewMadrasa = async function() {
+    if (!isSuperAdmin()) {
+        showToast('অনুমতি নেই', 'error');
+        return;
+    }
+
+    const name = document.getElementById('new-madrasa-name')
+        ?.value.trim();
+
+    const code = document.getElementById('new-madrasa-code')
+        ?.value.trim().toUpperCase();
+
+    const email = document.getElementById('new-madrasa-admin-email')
+        ?.value.trim().toLowerCase();
+
+    const message = document.getElementById('new-madrasa-message');
+
+    if (!name || !code || !email) {
+        message.textContent = 'মাদরাসার নাম, কোড ও Admin Gmail লিখুন।';
+        message.className = 'text-sm mt-3 text-red-600';
+        return;
+    }
+
+    // মাদরাসার কোড যাচাই
+    if (!/^[A-Z0-9-]{3,30}$/.test(code)) {
+        message.textContent =
+            'কোডে শুধু ইংরেজি বড় হাতের অক্ষর, সংখ্যা ও হাইফেন ব্যবহার করুন (৩–৩০ অক্ষর)।';
+        message.className = 'text-sm mt-3 text-red-600';
+        return;
+    }
+
+    if (code === 'EQRA-1') {
+        message.textContent = 'এই কোডটি মূল মাদরাসার জন্য নির্ধারিত।';
+        message.className = 'text-sm mt-3 text-red-600';
+        return;
+    }
+
+    // Gmail যাচাই
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        message.textContent = 'সঠিক Admin Gmail লিখুন।';
+        message.className = 'text-sm mt-3 text-red-600';
+        return;
+    }
+
+    // Tenant ID স্বয়ংক্রিয়ভাবে তৈরি
+    const tenantId = code + '-main';
+
+    const btn = document.querySelector(
+        'button[onclick="createNewMadrasa()"]'
+    );
+
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = 'তৈরি হচ্ছে...';
+    }
+
+    try {
+        const {
+            doc,
+            getDoc,
+            setDoc,
+            deleteDoc,
+            serverTimestamp
+        } = window.fbFuncs;
+
+        const codeRef = doc(
+            window.fbDB,
+            'madrasaCodes',
+            code
+        );
+
+        const inviteRef = doc(
+            window.fbDB,
+            'madrasaAdminInvites',
+            email
+        );
+
+        // একই কোড আগে আছে কি না
+        const codeSnap = await getDoc(codeRef);
+
+        if (codeSnap.exists()) {
+            throw new Error('এই মাদরাসার কোড আগে থেকেই আছে।');
+        }
+
+        // Gmail-এ আগের Invitation আছে কি না
+        const inviteSnap = await getDoc(inviteRef);
+
+        if (inviteSnap.exists()) {
+            const oldInvite = inviteSnap.data();
+
+            if (
+                oldInvite.active === true ||
+                oldInvite.claimedBy
+            ) {
+                throw new Error(
+                    'এই Gmail-এ আগে থেকেই সক্রিয় অথবা ব্যবহৃত Invitation আছে।'
+                );
+            }
+        }
+
+        // প্রথমে মাদরাসার কোড তৈরি
+        await setDoc(codeRef, {
+            code: code,
+            tenantId: tenantId,
+            madrasaName: name,
+            active: true,
+            createdAt: serverTimestamp(),
+            createdBy: currentUser.uid
+        });
+
+        try {
+            // এরপর Admin Invitation তৈরি
+            await setDoc(inviteRef, {
+                email: email,
+                tenantId: tenantId,
+                madrasaName: name,
+                active: true,
+                claimedBy: null,
+                claimedAt: null,
+                createdAt: serverTimestamp(),
+                createdBy: currentUser.uid
+            });
+
+        } catch (inviteError) {
+            // Invitation তৈরি ব্যর্থ হলে কোডের রেকর্ড সরানোর চেষ্টা
+            try {
+                await deleteDoc(codeRef);
+            } catch (deleteError) {
+                console.error('কোডের রেকর্ড সরানো যায়নি:', deleteError);
+            }
+
+            throw inviteError;
+        }
+
+        message.textContent =
+            'মাদরাসা ও Admin Invitation সফলভাবে তৈরি হয়েছে।';
+        message.className =
+            'text-sm mt-3 text-green-700 font-bold';
+
+        // ফর্ম খালি করা
+        document.getElementById('new-madrasa-name').value = '';
+        document.getElementById('new-madrasa-code').value = '';
+        document.getElementById('new-madrasa-admin-email').value = '';
+
+        await loadSuperAdminMadrasas();
+
+        showToast('মাদরাসা ও Admin Invitation তৈরি হয়েছে', 'success');
+
+    } catch (error) {
+        console.error('Create Madrasa Error:', error);
+
+        message.textContent =
+            'তৈরি করা যায়নি: ' + (error.message || 'অজানা সমস্যা');
+
+        message.className = 'text-sm mt-3 text-red-600';
+
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML =
+                '<i class="fa-solid fa-plus"></i> নতুন মাদরাসা তৈরি করুন';
+        }
+    }
+};
+
+
+// মাদরাসার তালিকা লোড
+window.loadSuperAdminMadrasas = async function() {
+    if (!isSuperAdmin()) return;
+
+    const list = document.getElementById('super-admin-madrasa-list');
+    if (!list) return;
+
+    list.innerHTML = '<p class="text-slate-500 text-sm">লোড হচ্ছে...</p>';
+
+    try {
+        const { collection, getDocs } = window.fbFuncs;
+
+        const snap = await getDocs(
+            collection(window.fbDB, 'madrasaCodes')
+        );
+
+        if (snap.empty) {
+            list.innerHTML =
+                '<p class="text-slate-500 text-sm">এখনো কোনো মাদরাসা যুক্ত করা হয়নি।</p>';
+            return;
+        }
+
+        const rows = snap.docs.map(d => {
+            const data = d.data();
+
+            return `
+                <tr class="border-b border-slate-200">
+                    <td class="p-3 font-semibold">
+                        ${madrasaSafeText(data.madrasaName || 'নাম নেই')}
+                    </td>
+                    <td class="p-3 font-mono text-sm">
+                        ${madrasaSafeText(d.id)}
+                    </td>
+                    <td class="p-3 font-mono text-xs">
+                        ${madrasaSafeText(data.tenantId || '')}
+                    </td>
+                    <td class="p-3">
+                        <span class="px-2 py-1 rounded text-xs font-bold ${
+                            data.active === true
+                                ? 'bg-green-100 text-green-700'
+                                : 'bg-red-100 text-red-700'
+                        }">
+                            ${data.active === true ? 'চালু' : 'বন্ধ'}
+                        </span>
+                    </td>
+                    <td class="p-3">
+                        <button
+                            onclick="toggleMadrasaStatus('${madrasaSafeText(d.id)}', ${data.active === true ? 'false' : 'true'})"
+                            class="px-3 py-2 rounded-lg text-xs font-bold ${
+                                data.active === true
+                                    ? 'bg-red-50 text-red-700'
+                                    : 'bg-green-50 text-green-700'
+                            }">
+                            ${data.active === true ? 'বন্ধ করুন' : 'চালু করুন'}
+                        </button>
+                    </td>
+                </tr>
+            `;
+        }).join('');
+
+        list.innerHTML = `
+            <table class="w-full text-sm border border-slate-200">
+                <thead class="bg-slate-50">
+                    <tr>
+                        <th class="p-3 text-left">মাদরাসার নাম</th>
+                        <th class="p-3 text-left">কোড</th>
+                        <th class="p-3 text-left">Tenant ID</th>
+                        <th class="p-3 text-left">অবস্থা</th>
+                        <th class="p-3 text-left">কার্যক্রম</th>
+                    </tr>
+                </thead>
+                <tbody>${rows}</tbody>
+            </table>
+        `;
+
+    } catch (error) {
+        console.error('Madrasa List Error:', error);
+        list.innerHTML = `
+            <p class="text-red-600 text-sm">
+                তালিকা লোড করা যায়নি: ${madrasaSafeText(error.message)}
+            </p>`;
+    }
+};
+
+// মাদরাসার কোড চালু / বন্ধ
+window.toggleMadrasaStatus = async function(code, active) {
+    if (!isSuperAdmin()) {
+        showToast('অনুমতি নেই', 'error');
+        return;
+    }
+
+    if (!confirm(
+        `আপনি কি ${code} মাদরাসার কোডটি ${
+            active ? 'চালু' : 'বন্ধ'
+        } করতে চান?`
+    )) return;
+
+    try {
+        const { doc, updateDoc, serverTimestamp } = window.fbFuncs;
+
+        await updateDoc(
+            doc(window.fbDB, 'madrasaCodes', code),
+            {
+                active: active,
+                updatedAt: serverTimestamp(),
+                updatedBy: currentUser.uid
+            }
+        );
+
+        showToast(
+            active ? 'মাদরাসার কোড চালু হয়েছে' : 'মাদরাসার কোড বন্ধ হয়েছে',
+            'success'
+        );
+
+        await loadSuperAdminMadrasas();
+
+    } catch (error) {
+        console.error('Madrasa Status Error:', error);
+        showToast('পরিবর্তন করা যায়নি: ' + error.message, 'error');
+    }
+};
+
+// ================================================
+// SUPER ADMIN — MADRASA MANAGEMENT
+// ================================================
+
+const SUPER_ADMIN_EMAIL = 'm.f.kamal43@gmail.com';
+
+function isSuperAdmin() {
+    return (
+        String(currentUser?.email || '').toLowerCase() ===
+        SUPER_ADMIN_EMAIL.toLowerCase()
+    );
+}
+
+function madrasaSafeText(value) {
+    return String(value ?? '').replace(/[&<>"']/g, ch => ({
+        '&': '&amp;',
+        '<': '&lt;',
+        '>': '&gt;',
+        '"': '&quot;',
+        "'": '&#039;'
+    })[ch]);
+}
+
+
+
+// ================================================
+// SUPER ADMIN — MADRASA MANAGEMENT PANEL
+// ================================================
+window.renderSuperAdminMadrasas = async function() {
+
+    const content = document.getElementById('adm-content');
+    if (!content) return;
+
+    if (!isSuperAdmin()) {
+        content.innerHTML = `
+            <div class="p-8 text-center text-red-600 font-bold">
+                এই প্যানেল ব্যবহারের অনুমতি আপনার নেই।
+            </div>
+        `;
+        return;
+    }
+
+    content.innerHTML = `
+        <div class="max-w-5xl mx-auto space-y-5">
+
+            <div class="flex items-center justify-between">
+                <h2 class="text-xl font-bold text-slate-800">
+                    <i class="fa-solid fa-school text-sky-600 mr-2"></i>
+                    মাদরাসা ব্যবস্থাপনা
+                </h2>
+
+                <button onclick="backToAdminMenu()"
+                    class="px-4 py-2 bg-slate-100 rounded-lg text-sm font-bold">
+                    <i class="fa-solid fa-arrow-left mr-1"></i>
+                    ফিরে যান
+                </button>
+            </div>
+
+            <div class="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+
+                <h3 class="font-bold text-slate-700 mb-4">
+                    নতুন মাদরাসা ও অ্যাডমিন তৈরি
+                </h3>
+
+                <div class="space-y-3">
+
+                    <div>
+                        <label class="block text-sm font-semibold mb-1">
+                            মাদরাসার নাম
+                        </label>
+                        <input id="new-madrasa-name"
+                            class="w-full border rounded-lg p-3"
+                            placeholder="যেমন: ইকরা ইসলামিয়া মাদরাসা">
+                    </div>
+
+                    <div>
+                        <label class="block text-sm font-semibold mb-1">
+                            মাদরাসার কোড
+                        </label>
+                        <input id="new-madrasa-code"
+                            class="w-full border rounded-lg p-3 uppercase"
+                            placeholder="যেমন: EQRA-2">
+                    </div>
+
+                    <div>
+                        <label class="block text-sm font-semibold mb-1">
+                            নতুন মাদরাসার অ্যাডমিন Gmail
+                        </label>
+                        <input id="new-madrasa-admin-email"
+                            type="email"
+                            class="w-full border rounded-lg p-3"
+                            placeholder="admin@gmail.com">
+                    </div>
+
+                    <button onclick="createNewMadrasa()"
+                        class="w-full bg-sky-600 hover:bg-sky-700 text-white font-bold rounded-lg p-3">
+                        <i class="fa-solid fa-plus mr-1"></i>
+                        মাদরাসা ও Admin Invitation তৈরি করুন
+                    </button>
+
+                    <p id="new-madrasa-message"
+                        class="text-sm mt-3"></p>
+
+                    <p class="text-xs text-slate-500">
+                        Tenant ID মাদরাসার কোড থেকে স্বয়ংক্রিয়ভাবে তৈরি হবে।
+                        অ্যাডমিনকে নির্ধারিত Gmail দিয়ে Google Login করতে হবে।
+                    </p>
+
+                </div>
+            </div>
+
+            <div class="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+
+                <div class="flex justify-between items-center mb-4">
+                    <h3 class="font-bold text-slate-700">
+                        তৈরি করা মাদরাসাসমূহ
+                    </h3>
+
+                    <button onclick="loadSuperAdminMadrasas()"
+                        class="px-3 py-2 bg-sky-50 text-sky-700 rounded-lg text-sm font-bold">
+                        <i class="fa-solid fa-rotate mr-1"></i>
+                        রিফ্রেশ
+                    </button>
+                </div>
+
+                <div id="super-admin-madrasa-list">
+                    <p class="text-center text-slate-400 py-5">
+                        লোড হচ্ছে...
+                    </p>
+                </div>
+
+            </div>
+        </div>
+    `;
+
+    await loadSuperAdminMadrasas();
 };
 
 // ★★★ এডমিন পেজ ওপেন করার ফাংশন ★★★
@@ -57040,8 +57626,12 @@ window.doTeacherGoogleLogin = async function() {
 };
 
 // ═══════════════════ শিক্ষক Email/Password লগইন ═══════════════════
+
+
+// ═══════════════════ শিক্ষক Email/Password লগইন ও প্রথমবার অ্যাকাউন্ট তৈরি ═══════════════════
+
 window.doTeacherEmailLogin = async function() {
-    const email = document.getElementById('teacher-login-email').value.trim();
+    const email = document.getElementById('teacher-login-email').value.trim().toLowerCase();
     const pass = document.getElementById('teacher-login-password').value;
     const errEl = document.getElementById('teacher-login-error');
     const btn = document.getElementById('teacher-email-btn');
@@ -57054,24 +57644,96 @@ window.doTeacherEmailLogin = async function() {
 
     errEl.classList.add('hidden');
     btn.disabled = true;
-    btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> লগইন হচ্ছে...';
+    btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> যাচাই হচ্ছে...';
 
     try {
-        const { signInWithEmailAndPassword } = window.fbFuncs;
-        await signInWithEmailAndPassword(window.fbAuth, email, pass);
+        // ১. মাদরাসার কোড যাচাই
+        const madrasaResult = await window.checkMadrasaCode(
+            'teacher-madrasa-code',
+            'teacher-login-error'
+        );
+
+        if (!madrasaResult) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fa-solid fa-sign-in-alt"></i> <span>লগইন করুন</span>';
+            return;
+        }
+
+        const {
+            createUserWithEmailAndPassword,
+            signInWithEmailAndPassword
+        } = window.fbFuncs;
+
+        let authResult;
+
+        try {
+            // ২. প্রথমে নতুন অ্যাকাউন্ট তৈরির চেষ্টা
+            btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> অ্যাকাউন্ট যাচাই হচ্ছে...';
+
+            authResult = await createUserWithEmailAndPassword(
+                window.fbAuth,
+                email,
+                pass
+            );
+
+            console.log('✅ নতুন শিক্ষক অ্যাকাউন্ট তৈরি হয়েছে');
+
+        } catch (createError) {
+
+            // ৩. Gmail আগে থেকেই থাকলে স্বাভাবিক লগইন
+            if (createError.code === 'auth/email-already-in-use') {
+
+                btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin"></i> লগইন হচ্ছে...';
+
+                authResult = await signInWithEmailAndPassword(
+                    window.fbAuth,
+                    email,
+                    pass
+                );
+
+                console.log('✅ পুরোনো শিক্ষক অ্যাকাউন্টে লগইন সফল');
+
+            } else {
+                throw createError;
+            }
+        }
+
+        // ৪. Auth Listener পরিচয় ও কার্ড যাচাই পরিচালনা করবে
         closeTeacherLogin();
-        // onAuthStateChanged হ্যান্ডেল করবে
+
     } catch (err) {
-        console.error('❌ Teacher Email Login error:', err);
-        let msg = 'লগইন ব্যর্থ';
-        if (err.code === 'auth/user-not-found') msg = 'এই Email দিয়ে কোনো অ্যাকাউন্ট নেই';
-        else if (err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') msg = 'Password ভুল';
+        console.error('❌ Teacher Email Login/Signup error:', err);
+
+        sessionStorage.removeItem('login_tenant_id');
+        sessionStorage.removeItem('login_madrasa_code');
+
+        window.pendingLoginTenantId = null;
+        window.pendingLoginMadrasaCode = null;
+
+        let msg = 'লগইন ব্যর্থ হয়েছে';
+
+        if (err.code === 'auth/invalid-credential') {
+            msg = 'Gmail বা Password ভুল। আগে Google দিয়ে অ্যাকাউন্ট তৈরি করে থাকলে Google বাটন ব্যবহার করুন।';
+        } else if (err.code === 'auth/weak-password') {
+            msg = 'Password কমপক্ষে ৬ অক্ষরের হতে হবে';
+        } else if (err.code === 'auth/invalid-email') {
+            msg = 'Gmail ঠিকানা সঠিক নয়';
+        } else if (err.code === 'auth/operation-not-allowed') {
+            msg = 'Firebase Authentication-এ Email/Password চালু নেই';
+        } else if (err.code === 'auth/too-many-requests') {
+            msg = 'অনেকবার চেষ্টা করা হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।';
+        } else {
+            msg = err.message || msg;
+        }
+
         errEl.textContent = msg;
         errEl.classList.remove('hidden');
+
         btn.disabled = false;
         btn.innerHTML = '<i class="fa-solid fa-sign-in-alt"></i> <span>লগইন করুন</span>';
     }
 };
+
 
 // ═══════════════════ গার্ডিয়ান লগইন লজিক ═══════════════════
 window._guardianSession = null; // গার্ডিয়ানের ডাটা জমা রাখার জন্য
