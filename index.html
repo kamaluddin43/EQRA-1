@@ -331,7 +331,7 @@ body { font-family: 'Hind Siliguri', 'Amiri', sans-serif; background-color: #f8f
         size: A4 portrait;
         margin: 12mm 10mm 18mm 10mm;
         @bottom-center {
-            content: "মাকাদীরে আসবাক | শিক্ষাবর্ষ " counter(page);
+            content: "শিক্ষাবর্ষ " counter(page);
             font-family: 'Hind Siliguri', sans-serif;
             font-size: 9pt;
         }
@@ -9173,6 +9173,11 @@ async function loadSettings() {
         }
     }
     
+    // বর্তমান Tenant-এর মাদরাসার নামই ওয়াটারমার্ক
+    _watermarkText = (settings && settings.madrasaName)
+        ? settings.madrasaName.trim()
+        : '';
+
     applySettingsToUI();
 }
 
@@ -9293,10 +9298,13 @@ async function saveSettings(e) {
     
     // (লোগো ও সিগনেচার আগেই handleLogoUpload ফাংশনে settings-এ সেভ হয়ে গেছে)
     
-    // ২. লোকাল স্টোরেজে সেভ
+    // ২. বর্তমান মাদরাসার নাম ওয়াটারমার্ক হিসেবে সেট
+    _watermarkText = settings.madrasaName || '';
+
+    // ৩. লোকাল স্টোরেজে সেভ
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-    
-    // ৩. UI আপডেট (এখানেই নাম, ঠিকানা, লোগো সব হেডারে বসে যাবে)
+
+    // ৪. UI আপডেট
     applySettingsToUI();
     
     // ৪. ★★★ ফায়ারবেসে সেভ করা (সব ডিভাইসে সিঙ্ক হওয়ার জন্য) ★★★
@@ -35760,7 +35768,7 @@ async function handleUserLogin(user) {
     console.log('🔍 handleUserLogin শুরু — UID:', user.uid);
     currentUser = user;
 
-    const ADMIN_EMAIL = "n.mim6094@gmail.com"; 
+    const ADMIN_EMAIL = "m.f.kamal43@gmail.com"; 
 
     let userData = null;
 
@@ -36815,30 +36823,84 @@ window.renderAdminDept = function() {
 };
 // ═══════════════════ FIRESTORE CONFIG SYSTEM ═══════════════════
 const CONFIG_DOC_PATH = 'config';
+
 // ==========================================
-// TENANT-WISE LOCAL STORAGE
+// TENANT-WISE LOCAL STORAGE — নিরাপদ সংস্করণ
 // ==========================================
 
+// Tenant অনুযায়ী আলাদা Storage Key তৈরি
 window.getTenantStorageKey = function(baseKey) {
 
-    const tenantId = window.getCurrentTenantId();
+    // লগইনের আগে ডিফল্ট Tenant ব্যবহার হবে
+    const tenantId = window.currentTenantId || DEFAULT_TENANT_ID;
 
-    const tenantKey = `${baseKey}__${tenantId}`;
+    return `${baseKey}__${tenantId}`;
+};
 
-    // পুরোনো মাদরাসার পুরোনো Cache থাকলে একবার কপি
-    if (
-        tenantId === DEFAULT_TENANT_ID &&
-        !localStorage.getItem(tenantKey)
-    ) {
-        const oldCache = localStorage.getItem(baseKey);
 
-        if (oldCache) {
-            localStorage.setItem(tenantKey, oldCache);
+// ==========================================
+// সব madrasa_ Key স্বয়ংক্রিয়ভাবে Tenant-wise
+// ==========================================
+
+if (!Storage.prototype.__madrasaTenantScopeInstalled) {
+
+    const originalGetItem = Storage.prototype.getItem;
+    const originalSetItem = Storage.prototype.setItem;
+    const originalRemoveItem = Storage.prototype.removeItem;
+
+    // কোন Tenant-এর Key ব্যবহার হবে
+    function getScopedMadrasaKey(key) {
+
+        key = String(key);
+
+        // অন্য কোনো Storage Key পরিবর্তন হবে না
+        if (!key.startsWith('madrasa_')) {
+            return key;
         }
+
+        const tenantId =
+            window.currentTenantId || DEFAULT_TENANT_ID;
+
+        const suffix = `__${tenantId}`;
+
+        // আগে থেকেই Tenant suffix থাকলে দ্বিতীয়বার যোগ হবে না
+        if (key.endsWith(suffix)) {
+            return key;
+        }
+
+        return `${key}${suffix}`;
     }
 
-    return tenantKey;
-};
+    // LocalStorage থেকে পড়া
+    Storage.prototype.getItem = function(key) {
+        return originalGetItem.call(
+            this,
+            getScopedMadrasaKey(key)
+        );
+    };
+
+    // LocalStorage-এ লেখা
+    Storage.prototype.setItem = function(key, value) {
+        return originalSetItem.call(
+            this,
+            getScopedMadrasaKey(key),
+            value
+        );
+    };
+
+    // LocalStorage থেকে মুছে ফেলা
+    Storage.prototype.removeItem = function(key) {
+        return originalRemoveItem.call(
+            this,
+            getScopedMadrasaKey(key)
+        );
+    };
+
+    Storage.prototype.__madrasaTenantScopeInstalled = true;
+
+    console.log('✅ Tenant-wise LocalStorage চালু হয়েছে');
+}
+
 let CONFIG_DOC_ID = 'main';
 
 // ================================================
@@ -38941,20 +39003,37 @@ window.onAdminTeacherSearch = function() {
     adminTeacherSearch = document.getElementById('adm-teacher-search').value;
     renderAdminTeacher();
 };
+
 window.addAdminTeacher = async function() {
+
+    // কনফিগারেশন লোড হয়েছে কি না যাচাই
+    if (!configData || typeof configData !== 'object') {
+        showToast('⚠️ মাদরাসার কনফিগারেশন এখনো লোড হয়নি। ইন্টারনেট সংযোগ পরীক্ষা করে পেইজ রিফ্রেশ করুন।', 'warn');
+        console.error('addAdminTeacher: configData is null or invalid:', configData);
+        return;
+    }
+
     const depts = ['শরীয়াহ', 'হিফযুল কুরআন', 'নূরানী-নাযেরা', 'অনাবাসিক'];
     const dept = prompt('বিভাগ (' + depts.join(' / ') + '):', depts[0]);
-    if (!dept || !depts.includes(dept.trim())) { showToast('⚠️ বিভাগ সঠিক নয়', 'warn'); return; }
-    
+
+    if (!dept || !depts.includes(dept.trim())) {
+        showToast('⚠️ বিভাগ সঠিক নয়', 'warn');
+        return;
+    }
+
     const name = prompt('শিক্ষকের নাম:');
     if (!name || !name.trim()) return;
-    
+
     const card = prompt('কার্ড নম্বর:', '') || '-';
     const post = prompt('পদবী:', 'সহ. শিক্ষক') || 'সহ. শিক্ষক';
     const joinDate = prompt('যোগদানের তারিখ (DD-MM-YYYY):', '') || '-';
     const mobile = prompt('মোবাইল:', '') || '-';
-    
-    if (!configData.teachers) configData.teachers = [];
+
+    // শিক্ষকের তালিকা না থাকলে তৈরি
+    if (!Array.isArray(configData.teachers)) {
+        configData.teachers = [];
+    }
+
     configData.teachers.push({
         dept: dept.trim(),
         name: name.trim(),
@@ -38963,7 +39042,7 @@ window.addAdminTeacher = async function() {
         joinDate: joinDate.trim() || '-',
         mobile: mobile.trim() || '-'
     });
-    
+
     await saveAdminConfig();
     renderAdminTeacher();
     showToast('✅ নতুন শিক্ষক যোগ হয়েছে', 'success');
@@ -43073,7 +43152,7 @@ let _marksEntryLocked = false;
 let _termWeights = { term1: 30, term2: 30, annual: 40 };
 let _seatSorting = 'roll';
 // ★ নতুন ৩টি সেটিংস
-let _watermarkText = 'মাকাদীরে আসবাক'; // ওয়াটারমার্ক টেক্সট
+let _watermarkText = '';
 let _requireSubjectPass = false;       // নির্দিষ্ট বিষয়ে পাশ বাধ্যতামূলক কি না
 window._passRule = 'all_subjects'; // ডিফল্ট
 window._hifzPassRule = 'all_subjects'; 
@@ -45966,7 +46045,9 @@ window.loadExamSettings = async function() {
 
     _requireSubjectPass = localStorage.getItem('madrasa_req_sub_pass') === 'true';
     _mandatorySubjects = JSON.parse(localStorage.getItem('madrasa_mandatory_subs') || '[]');
-    _watermarkText = localStorage.getItem('madrasa_watermark') || 'মাকাদীরে আসবাক';
+    _watermarkText = (settings && settings.madrasaName)
+        ? settings.madrasaName.trim()
+        : '';
     _passRule = localStorage.getItem('madrasa_pass_rule') || 'all_subjects';
 
     window._hifzPassRule = localStorage.getItem('madrasa_hifz_pass_rule') || 'all_subjects';
@@ -46035,10 +46116,10 @@ window.loadExamSettings = async function() {
                 _mandatorySubjects = data.mandatorySubjects || [];
                 localStorage.setItem('madrasa_mandatory_subs', JSON.stringify(_mandatorySubjects));
             }
-            if (data.watermarkText !== undefined) {
-                _watermarkText = data.watermarkText || 'মাকাদীরে আসবাক';
-                localStorage.setItem('madrasa_watermark', _watermarkText);
-            }
+            // ওয়াটারমার্ক সবসময় বর্তমান Tenant-এর মাদরাসার নাম থেকে আসবে
+            _watermarkText = (settings && settings.madrasaName)
+                ? settings.madrasaName.trim()
+                : '';
             if (data.termWeights !== undefined) {
                 _termWeights = data.termWeights;
                 localStorage.setItem('madrasa_term_weights', JSON.stringify(_termWeights));
@@ -85395,4 +85476,3 @@ window.deleteStudentReport = async function(id, collectionName, view) {
 </script>
 </body>
 </html>
-
